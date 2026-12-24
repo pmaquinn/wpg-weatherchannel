@@ -251,7 +251,8 @@ const PAD = ' '.repeat(35);
 const BODY_FONT = "'Star3','VCR OSD Mono','Courier New',monospace";
 const CLOCK_FONT = "'7-Segment Normal','Courier New',monospace";
 const SEP_FONT = "'VCR OSD Mono','Courier New',monospace";
-let inset = 0, tickerSpeed = 175, position = 1, tickerW = 0, last = performance.now();
+const TICKER_SPEED = 0.75; // 1 = the original speed
+let inset = 0, tickerSpeed = 175 * TICKER_SPEED, position = 1, tickerW = 0, last = performance.now();
 
 // Width of a string at 1px, so sizes can be solved instead of guessed
 function textRatio(text, font, weight = 'normal') {
@@ -294,7 +295,7 @@ function layout() {
     style.setProperty(`--${name}`, `${val}px`);
   }
   ticker.style.fontSize = `${v.tick}px`;
-  tickerSpeed = v.speed;
+  tickerSpeed = v.speed * TICKER_SPEED;
   inset = v.tins;
   resetTicker();
 }
