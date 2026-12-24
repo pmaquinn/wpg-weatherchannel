@@ -1,0 +1,14 @@
+{
+  "name": "wpg-weatherchannel",
+  "version": "1.0.0",
+  "description": "Retro Winnipeg weather channel as a GitHub Page, refreshed by a scheduled GitHub Action",
+  "private": true,
+  "scripts": {
+    "build-data": "node scripts/build-data.js",
+    "serve": "node scripts/serve.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "ec-weather-js": "^1.2.3"
+  }
+}

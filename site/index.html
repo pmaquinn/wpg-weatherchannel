@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="A retro Winnipeg weather channel, built from live Environment Canada data.">
+<title>Winnipeg Weather Channel</title>
+<style>
+  @font-face { font-family:'Star3'; src:url('fonts/Star3000.ttf') format('truetype'); font-display:block; }
+  @font-face { font-family:'VCR OSD Mono'; src:url('fonts/VCR_OSD_MONO.ttf') format('truetype'); font-display:block; }
+  @font-face { font-family:'7-Segment Normal'; src:url('fonts/7SegmentNormal.ttf') format('truetype'); font-display:block; }
+
+  /* Sizes are set by layout() in the script; the fallbacks match the landscape layout */
+  :root { --green:#008000; --top:0px; --hh:21.35vh; --ph:57.3vh; --mh:21.35vh; --fs:min(6.6vh, 4.5vw);
+          --tfs:8vh; --cfs:8vh; --inset:9vw; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:100%; height:100%; overflow:hidden; background:var(--green); cursor:none;
+               -webkit-text-size-adjust:100%; touch-action:manipulation; }
+  body { font-family:'Star3','VCR OSD Mono','Courier New',monospace; color:#fff; }
+  #header, #page, #marquee { position:fixed; left:0; width:100%; }
+  #header { top:var(--top); height:var(--hh); background:var(--green); }
+  #page { top:calc(var(--top) + var(--hh)); height:var(--ph); background:#00006D;
+          display:grid; grid-template-rows:repeat(8, 1fr); font-size:var(--fs); }
+  #marquee { top:calc(var(--top) + var(--hh) + var(--ph)); height:var(--mh); background:var(--green); overflow:hidden; }
+  #title { position:absolute; left:var(--inset); top:50%; transform:translateY(-50%); font-weight:bold; white-space:nowrap; font-size:var(--tfs); }
+  #clock { position:absolute; right:var(--inset); top:50%; transform:translateY(-50%); white-space:nowrap;
+           display:flex; align-items:center; font-variant-numeric:tabular-nums; font-size:var(--cfs);
+           font-family:'7-Segment Normal','Courier New',monospace; }
+  #clock .sep { font-family:'VCR OSD Mono','Courier New',monospace; }
+  /* Portrait: title above clock, both centred */
+  body.portrait #title { left:0; right:0; text-align:center; top:30%; }
+  body.portrait #clock { left:0; right:0; justify-content:center; top:72%; }
+  .line { white-space:pre; text-align:center; align-self:center; line-height:1; }
+  .line:first-child { font-weight:bold; }
+  #ticker { position:absolute; inset:0; }
+  .chunk { position:absolute; left:0; top:50%; white-space:pre; display:none; }
+</style>
+</head>
+<body>
+<div id="header"><div id="title">ENVIRONMENT CANADA</div><div id="clock"><span class="d">00</span><span class="sep">:</span><span class="d">00</span><span class="sep">:</span><span class="d">00</span></div></div>
+<div id="page"></div>
+<div id="marquee"><div id="ticker"></div></div>
+
+<script>
+let TZ = Intl.DateTimeFormat().resolvedOptions().timeZone; // replaced by the profile's timezone once data arrives
+const BLUE = '#00006D', RED = '#6D0000';
+const PAGE_MS = 20000, REFRESH_MS = 60000, WIDTH = 35, ROWS = 8;
+
+const SHORT = { BECOMING:'BCMG', SCATTERED:'SCTD', PARTLY:'PTLY', SHOWER:'SHWR', CLOUDY:'CLDY', DRIZZLE:'DRZLE',
+  FREEZING:'FRZG', THUNDERSHOWER:'THNDSHR', THUNDERSTORM:'THNDSTM', PRECIPITATION:'PRECIP', CHANCE:'CHNCE',
+  DEVELOPING:'DVLPNG', WITH:'W', LIGHT:'LT', LIGHTNING:'LTNG', HEAVY:'HVY', BLOWING:'BLWNG', PERIODS:'PDS',
+  FLURRIES:'FLRYS' };
+const SHORT_KEYS = Object.keys(SHORT).sort((a, b) => b.length - a.length);
+
+// ---------- text helpers (mirror Python str.center/rjust/ljust and textwrap) ----------
+const center = (s, w = WIDTH) => {
+  const pad = w - s.length;
+  if (pad <= 0) return s;
+  const left = (pad >> 1) + (pad & w & 1);
+  return ' '.repeat(left) + s + ' '.repeat(pad - left);
+};
+const rj = (s, w) => String(s).padStart(w);
+const fit = (s, w = WIDTH) => String(s).slice(0, w).padEnd(w);
+const n = (v, d = '--') => (v === null || v === undefined || v === '' ? d : v);
+
+function wrap(text, width) {
+  const lines = [];
+  let cur = '';
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    if (cur && (cur + ' ' + word).length > width) { lines.push(cur); cur = word; }
+    else cur = cur ? cur + ' ' + word : word;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+function wordShort(phrase, length) {
+  phrase = String(phrase).toUpperCase();
+  if (phrase.length <= length) return phrase;
+  if (phrase === 'A MIX OF SUN AND CLOUD') phrase = 'SUN CLOUD MIX';
+  for (const k of SHORT_KEYS) phrase = phrase.replace(new RegExp(`\\b${k}(S?)\\b`, 'g'), `${SHORT[k]}$1`);
+  if (phrase.length > length) phrase = phrase.replace(/\s+OF\s+/g, ' ');
+  return phrase;
+}
+
+// ---------- time helpers ----------
+const clean = (s) => s.replace(/\s/g, ' ');
+function stamp(d) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: TZ, weekday: 'short', month: 'short', day: '2-digit', year: 'numeric',
+    hour: 'numeric', hour12: true, timeZoneName: 'short',
+  }).formatToParts(d).map((x) => [x.type, clean(x.value)]));
+  const time = p.hour === '12' && p.dayPeriod === 'PM' ? 'NOON' : `${p.hour} ${p.dayPeriod}`;
+  return { time, tz: p.timeZoneName, date: `${p.weekday} ${p.month} ${p.day}/${p.year}`.toUpperCase() };
+}
+const clockHour = (iso) => clean(new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit', hour12: true }).format(new Date(iso)));
+
+// ---------- pages: each returns up to 8 lines, or null to skip ----------
+let data = null;
+const home = () => data.cities[data.profile.home.code];
+const homeLabel = () => data.profile.home.label;
+// First variant that fits the 35 columns; the last one is cut down if none do
+const fitTitle = (...variants) => variants.find((v) => v.length <= WIDTH) ?? variants.at(-1).slice(0, WIDTH);
+
+// Page 1: current conditions
+function pageCurrent() {
+  const e = home(), st = stamp(new Date(data.updated));
+  const uvCat = e.uv === null ? '' : e.uv <= 2 ? 'LOW' : e.uv <= 5 ? 'MODERT' : e.uv <= 7 ? 'HIGH' : e.uv <= 10 ? 'V.HIGH' : 'EXTRM';
+  const uvIndex = e.uv === null ? '--' : e.uv;
+  const windChillOrHumidex = e.windChill !== null ? `WIND CHILL ${e.windChill} C`
+                           : e.humidex !== null ? `HUMIDEX ${e.humidex} C       ` : '';
+  const wind = e.windDir !== null ? `WIND ${e.windDir} ${n(e.windSpeed, 0)} KMH` : 'NO WIND';
+  const visib = e.visibility !== null ? `VISBY ${rj(e.visibility, 5)} KM         ` : 'VISBY    -- KM         ';
+  const tendency = String(e.tendency || '').toUpperCase();
+  const stampText = ` ${st.time} ${st.tz}  ${st.date}`;
+  return [
+    center(homeLabel().slice(0, WIDTH - stampText.length) + stampText),
+    `TEMP  ${rj(n(e.temp), 5)} C                `.slice(0, 24) + ` HIGH ${rj(n(e.high), 3)} C`,
+    (wordShort(e.condition, 24) + ' '.repeat(25)).slice(0, 24) + `  LOW ${rj(n(e.low), 3)} C`,
+    center(`CHANCE OF PRECIP. ${n(e.pop, 0)} %`),
+    `HUMID  ${rj(n(e.humidity), 5)} %         `.slice(0, 18) + wind.padStart(17),
+    visib.slice(0, 18) + windChillOrHumidex.padStart(17),
+    `DEW   ${rj(n(e.dewpoint), 5)} C         `.slice(0, 18) + `UV INDEX ${uvIndex} ${uvCat}`.padStart(17),
+    center(`PRESSURE ${n(e.pressure)} KPA${tendency ? ` AND ${tendency}` : ''}`),
+  ];
+}
+
+// Pages 2-4: text forecast, 7 lines per page (page 4 only when needed)
+function forecastLines() {
+  const periods = home().periods ?? [];
+  const lines = [...wrap((periods[0]?.text || 'FORECAST UNAVAILABLE').toUpperCase(), WIDTH), ''];
+  for (const p of periods.slice(1, 7)) {
+    lines.push(...wrap(`${p.label}${p.label && p.text ? '..' : ''}${p.text}`.toUpperCase(), WIDTH), '');
+  }
+  return lines;
+}
+function pageForecast(page) {
+  const lines = forecastLines();
+  if (page === 2 && lines.length <= 14) return null;
+  const l = homeLabel();
+  const title = page === 0 ? fitTitle(`${l} CITY FORECAST`, `${l} FORECAST`) : fitTitle(`${l} CITY FORECAST CONT'D`, `${l} FORECAST CONT'D`, `${l} CONT'D`);
+  return [center(title), ...lines.slice(page * 7, page * 7 + 7).map((l) => center(l))];
+}
+
+// Page 5: temperature statistics
+function pageStats() {
+  const e = home(), y = data.yesterday, l = homeLabel();
+  const r = (v) => (v === null || v === undefined ? '--' : Math.round(v));
+  return [
+    center(fitTitle(`TEMPERATURE STATISTICS FOR ${l}`, `TEMP STATISTICS FOR ${l}`, `${l} TEMPERATURES`)),
+    `       CURRENT ${rj(n(e.temp), 5)} C  `,
+    '',
+    '                 LOW    HIGH',
+    `        TODAY   ${rj(n(e.low), 3)} C  ${rj(n(e.high), 3)} C`,
+    `    YESTERDAY   ${rj(r(y?.low), 3)} C  ${rj(r(y?.high), 3)} C`,
+    `       NORMAL   ${rj(n(e.normalLow), 3)} C  ${rj(n(e.normalHigh), 3)} C`,
+    '',
+  ];
+}
+
+// Pages 6-8: regional temperatures and conditions
+function pageCities(list) {
+  return [
+    center(stamp(new Date(data.updated)).date),
+    ...list.map(([name, code]) => {
+      const c = data.cities[code];
+      return fit(`${fit(name, 12)}${rj(n(c?.temp), 5)} C`, 20) + wordShort(c?.condition || ' ', 13).slice(0, 13);
+    }),
+  ];
+}
+
+// Page 9: hourly forecast in 2 hour steps
+function pageHourly() {
+  const hourly = home().hourly ?? [];
+  const l = homeLabel();
+  return [
+    center(fitTitle(`${l} HOURLY FORECAST`, `${l} HOURLY`)),
+    ...Array.from({ length: 7 }, (_, i) => {
+      const h = hourly[i];
+      if (!h) return '';
+      return center(clockHour(h.utc).padStart(8) + rj(n(h.temp), 4) + ' C ' + wordShort(h.condition, 12).slice(0, 13).padEnd(13));
+    }),
+  ];
+}
+
+// Page 10: precipitation for the home location and its regional neighbours
+function pagePrecip() {
+  const pop = (code) => (data.cities[code]?.pop != null ? `${data.cities[code].pop} %` : 'NIL');
+  const y = data.yesterday, { home: h, precip, precipTitle } = data.profile;
+  return [
+    center(precipTitle),
+    `    TODAY ${fit(h.label, 10)}${rj(pop(h.code), 5)}`,
+    ...precip.map(([name, code]) => `          ${fit(name, 10)}${rj(pop(code), 5)}`),
+    ` PREV DAY ${fit(h.label, 10)}${rj(y?.precip != null ? `${y.precip} MM` : '-- MM', 7)}`,
+  ];
+}
+
+function buildPages() {
+  const builders = [
+    () => pageCurrent(),
+    () => pageForecast(0),
+    () => pageForecast(1),
+    () => pageForecast(2),
+    () => pageStats(),
+    ...data.profile.pages.map((list) => () => pageCities(list)),
+    () => pageHourly(),
+    () => pagePrecip(),
+  ];
+  return builders.flatMap((b) => {
+    try { return [b()].filter(Boolean); }
+    catch (e) { console.error('page failed', e); return []; }
+  });
+}
+
+// ---------- rendering ----------
+const pageEl = document.getElementById('page');
+function render(lines, bg) {
+  pageEl.style.background = bg;
+  lines = lines.slice(0, ROWS);
+  while (lines.length < ROWS) lines.push('');
+  pageEl.replaceChildren(...lines.map((l) => {
+    const d = document.createElement('div');
+    d.className = 'line';
+    d.textContent = fit(l);
+    return d;
+  }));
+}
+
+// Pages alternate blue/red on each page shown
+let idx = -1, shown = 0;
+function nextPage() {
+  const pages = data ? buildPages() : [['', '', '', center('LOADING WEATHER DATA'), '', '', '', '']];
+  idx = (idx + 1) % pages.length;
+  render(pages[idx], shown++ % 2 ? RED : BLUE);
+}
+
+// ---------- clock ----------
+const digits = document.querySelectorAll('#clock .d');
+function tickClock() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+  digits[0].textContent = p.hour;
+  digits[1].textContent = p.minute;
+  digits[2].textContent = p.second;
+}
+
+// ---------- layout: fits the 35-column page to any screen; stacks the header on portrait ----------
+const ticker = document.getElementById('ticker');
+const PAD = ' '.repeat(35);
+const BODY_FONT = "'Star3','VCR OSD Mono','Courier New',monospace";
+const CLOCK_FONT = "'7-Segment Normal','Courier New',monospace";
+const SEP_FONT = "'VCR OSD Mono','Courier New',monospace";
+let inset = 0, tickerSpeed = 175, position = 1, tickerW = 0, last = performance.now();
+
+// Width of a string at 1px, so sizes can be solved instead of guessed
+function textRatio(text, font, weight = 'normal') {
+  const s = document.createElement('span');
+  s.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${weight} 100px ${font}`;
+  s.textContent = text;
+  document.body.appendChild(s);
+  const w = s.getBoundingClientRect().width / 100;
+  s.remove();
+  return w;
+}
+
+function layout() {
+  const W = window.innerWidth, H = window.innerHeight;
+  const portrait = H > W;
+  document.body.classList.toggle('portrait', portrait);
+  const cols = textRatio('M'.repeat(WIDTH), BODY_FONT);
+  const titleW = textRatio('ENVIRONMENT CANADA', BODY_FONT, 'bold');
+  const clockW = textRatio('00', CLOCK_FONT) * 3 + textRatio(':', SEP_FONT) * 2;
+  let v;
+  if (!portrait) {
+    const band = 0.2135 * H, scale = Math.min(W / 720, H / 480);
+    const ph = H - 2 * band;
+    v = { top: 0, hh: band, ph, mh: band, fs: Math.min(ph / ROWS * 0.9, 0.84 * W / cols),
+          tfs: Math.min(0.08 * H, 0.46 * W / titleW), cfs: Math.min(0.08 * H, 0.30 * W / clockW),
+          ins: 0.09 * W, tick: 25 * scale * 96 / 72, speed: 175 * scale, tins: Math.round(80 * W / 720) };
+  } else {
+    const fs = 0.94 * W / cols;
+    const tfs = Math.min(0.9 * W / titleW, 0.1 * H);
+    const cfs = Math.min(tfs * 1.1, 0.8 * W / clockW);
+    const tick = 0.055 * W;
+    v = { hh: (tfs + cfs) * 1.5, ph: ROWS * fs * 2.4, mh: tick * 2.4, fs, tfs, cfs, ins: 0, tick, speed: 5.25 * tick, tins: 0.05 * W };
+    // Very short portrait windows: shrink everything to fit
+    const k = Math.min(1, H / (v.hh + v.ph + v.mh));
+    for (const key of ['hh', 'ph', 'mh', 'fs', 'tfs', 'cfs', 'tick', 'speed']) v[key] *= k;
+    v.top = (H - (v.hh + v.ph + v.mh)) / 2;
+  }
+  const style = document.documentElement.style;
+  for (const [name, val] of [['top', v.top], ['hh', v.hh], ['ph', v.ph], ['mh', v.mh], ['fs', v.fs], ['tfs', v.tfs], ['cfs', v.cfs], ['inset', v.ins]]) {
+    style.setProperty(`--${name}`, `${val}px`);
+  }
+  ticker.style.fontSize = `${v.tick}px`;
+  tickerSpeed = v.speed;
+  inset = v.tins;
+  resetTicker();
+}
+
+// ---------- ticker (speed and size scale from the original 720x480 layout) ----------
+const chunks = [];
+function resetTicker() {
+  const body = data?.news?.length ? data.news.join(PAD) : 'NEWS UNAVAILABLE';
+  const text = (PAD + PAD + body + PAD).toUpperCase();
+  ticker.replaceChildren();
+  chunks.length = 0;
+  let offset = 0;
+  for (let i = 0; i < text.length; i += 250) {
+    const el = document.createElement('span');
+    el.className = 'chunk';
+    el.textContent = text.slice(i, i + 250);
+    el.style.display = 'block';
+    ticker.appendChild(el);
+    const width = el.getBoundingClientRect().width;
+    el.style.display = 'none';
+    chunks.push({ el, offset, width, visible: false });
+    offset += width;
+  }
+  tickerW = offset;
+  position = 1;
+}
+function placeChunks() {
+  for (const c of chunks) {
+    const x = inset + c.offset - position;
+    const visible = x + c.width > 0 && x < window.innerWidth;
+    if (visible) c.el.style.transform = `translate(${x}px, -50%)`;
+    if (visible !== c.visible) { c.el.style.display = visible ? 'block' : 'none'; c.visible = visible; }
+  }
+}
+function animateTicker(now) {
+  position += tickerSpeed * Math.min((now - last) / 1000, 0.1);
+  last = now;
+  if (position >= tickerW) resetTicker();
+  placeChunks();
+  requestAnimationFrame(animateTicker);
+}
+
+// ---------- data: a JSON file refreshed by the scheduled GitHub Action ----------
+async function load() {
+  try {
+    const res = await fetch(`data/weatherchan.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (res.ok) {
+      const first = !data;
+      data = await res.json();
+      TZ = data.profile.tz;
+      document.title = `${data.profile.home.label} Weather Channel`;
+      if (first) { idx = -1; shown = 0; nextPage(); resetTicker(); }
+    }
+  } catch (e) { console.error('weather fetch failed', e); }
+  setTimeout(load, data ? REFRESH_MS : 5000);
+}
+
+layout();
+nextPage();
+tickClock();
+setInterval(tickClock, 1000);
+setInterval(nextPage, PAGE_MS);
+requestAnimationFrame(animateTicker);
+load();
+
+// Fonts change the measurements, so lay out again once they have loaded
+window.addEventListener('resize', layout);
+window.addEventListener('orientationchange', layout);
+Promise.all(["100px 'Star3'", "bold 100px 'Star3'", "100px 'VCR OSD Mono'", "100px '7-Segment Normal'"]
+  .map((f) => document.fonts.load(f))).then(layout).catch(() => {});
+</script>
+</body>
+</html>
