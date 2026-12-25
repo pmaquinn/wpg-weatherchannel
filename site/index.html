@@ -34,11 +34,14 @@
   .line:first-child { font-weight:bold; }
   #ticker { position:absolute; inset:0; }
   .chunk { position:absolute; left:0; top:50%; white-space:pre; display:none; }
+#music { position:fixed; right:8px; bottom:8px; z-index:10; display:none; font:16px 'VCR OSD Mono', monospace;
+  color:#fff; background:rgba(0,0,109,.7); border:1px solid #fff; padding:2px 8px; cursor:pointer; }
 </style>
 </head>
 <body>
 <div id="header"><div id="title">ENVIRONMENT CANADA</div><div id="clock"><span class="d">00</span><span class="sep">:</span><span class="d">00</span><span class="sep">:</span><span class="d">00</span></div></div>
 <div id="page"></div>
+<button id="music" title="Toggle music">&#9834; MUSIC OFF</button>
 <div id="marquee"><div id="ticker"></div></div>
 
 <script>
@@ -366,6 +369,26 @@ window.addEventListener('resize', layout);
 window.addEventListener('orientationchange', layout);
 Promise.all(["100px 'Star3'", "bold 100px 'Star3'", "100px 'VCR OSD Mono'", "100px '7-Segment Normal'"]
   .map((f) => document.fonts.load(f))).then(layout).catch(() => {});
+</script>
+<script>
+// Optional background music: tracks listed in audio/playlist.json, started by a click (autoplay is blocked)
+(async () => {
+  const btn = document.getElementById('music');
+  let list = [];
+  try { list = await (await fetch('audio/playlist.json')).json(); } catch (e) {}
+  if (!list.length) return;
+  const audio = new Audio();
+  let i = 0;
+  const load = () => { audio.src = 'audio/' + list[i].file; };
+  audio.addEventListener('ended', () => { i = (i + 1) % list.length; load(); audio.play(); });
+  load();
+  btn.style.display = 'block';
+  btn.title = 'Music by Kevin MacLeod (incompetech.com), CC BY 4.0';
+  btn.onclick = () => {
+    if (audio.paused) { audio.play(); btn.textContent = '\u266A MUSIC ON'; }
+    else { audio.pause(); btn.textContent = '\u266A MUSIC OFF'; }
+  };
+})();
 </script>
 </body>
 </html>
